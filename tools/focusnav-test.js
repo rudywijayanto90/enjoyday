@@ -46,4 +46,67 @@ key('ArrowLeft'); key('ArrowLeft'); check('kiri di tepi -> pindah ke sidebar', c
 key('ArrowDown'); check('bawah di elemen terakhir -> halaman digulir', calls.pop(), 'scroll:down');
 check('kartu <a> dihitung satu (gambar di dalamnya tidak disorot terpisah)', d.querySelectorAll('.__ef').length, 1);
 check('elemen dekorasi besar tidak pernah disorot', d.getElementById('dekor').classList.contains('__ef'), false);
+
+console.log('\nSentuhan pada pemutar video (iframe)');
+{
+  // Halaman di-zoom 2x dan sudah digulir: yang tampil di layar hanya sebagian halaman
+  const dom2 = new JSDOM(`<body><a id="x" href="/x" data-r="10,10,100,40">X</a>
+      <iframe id="player" data-r="300,400,400,240"></iframe>
+      <div id="overlay" data-r="300,400,400,240"></div></body>`, { runScripts: 'outside-only' });
+  const w2 = dom2.window, d2 = w2.document;
+  w2.Element.prototype.getBoundingClientRect = w.Element.prototype.getBoundingClientRect;
+  w2.Element.prototype.scrollIntoView = function () {};
+  w2.scrollBy = function () {};
+  Object.defineProperty(w2, 'visualViewport', { value: { offsetLeft: 250, offsetTop: 300, width: 512, height: 384, scale: 2 } });
+  const taps = [];
+  w2.EnjoydayNav = { tap: (x, y) => taps.push([x, y]), edge: () => {} };
+  // elementFromPoint: lapisan transparan menutupi pemutar sampai disingkirkan
+  w2.document.elementFromPoint = function () {
+    const ov = d2.getElementById('overlay');
+    return ov.style.getPropertyValue('pointer-events') === 'none' ? d2.getElementById('player') : ov;
+  };
+  w2.eval(fs.readFileSync(__dirname + '/../app/src/main/java/com/example/weblauncher/FocusNav.kt', 'utf8')
+          .replace(/^[\s\S]*?"""/, '').replace(/"""[\s\S]*$/, ''));
+  const k2 = (key, type = 'keydown') => d2.dispatchEvent(new w2.KeyboardEvent(type, { key, bubbles: true, cancelable: true }));
+  k2('ArrowDown'); k2('ArrowDown');
+  check('sorotan berada di pemutar', (d2.querySelector('.__ef') || {}).id, 'player');
+  k2('Enter'); k2('Enter', 'keyup');
+  const t = taps.pop() || [0, 0];
+  // tengah pemutar = (500, 520) -> relatif ke tampilan: ((500-250)/512, (520-300)/384)
+  check('titik sentuh tepat di tengah pemutar walau halaman di-zoom/digulir', t[0].toFixed(3) + ',' + t[1].toFixed(3), (250 / 512).toFixed(3) + ',' + (220 / 384).toFixed(3));
+  check('lapisan iklan transparan di atas pemutar disingkirkan', d2.getElementById('overlay').style.getPropertyValue('pointer-events'), 'none');
+  check('pemutar sendiri tidak diubah', d2.getElementById('player').style.getPropertyValue('pointer-events'), '');
+}
+
+console.log('\nHalaman detail film yang "menelan" tombol arah (pemutar video menangkap keyboard)');
+{
+  const dom3 = new JSDOM(`<body>
+      <a id="logo" href="/" data-r="20,10,120,40">Logo</a>
+      <iframe id="player" data-r="40,80,900,500"></iframe>
+      <a id="ep1" href="/e1" data-r="40,620,200,120">Ep 1</a>
+      <a id="ep2" href="/e2" data-r="260,620,200,120">Ep 2</a></body>`, { runScripts: 'outside-only' });
+  const w3 = dom3.window, d3 = w3.document;
+  w3.Element.prototype.getBoundingClientRect = w.Element.prototype.getBoundingClientRect;
+  w3.Element.prototype.scrollIntoView = function () {};
+  w3.scrollBy = function () {}; w3.document.elementFromPoint = () => null;
+  const ev = []; w3.EnjoydayNav = { tap: () => ev.push('tap'), edge: d => ev.push('edge:' + d), typing: t => ev.push('typing:' + t) };
+  // Website menelan semua tombol arah sebelum sampai ke skrip mana pun
+  w3.addEventListener('keydown', e => { if (e.key.indexOf('Arrow') === 0) e.stopImmediatePropagation(); }, true);
+  w3.eval(fs.readFileSync(__dirname + '/../app/src/main/java/com/example/weblauncher/FocusNav.kt', 'utf8')
+          .replace(/^[\s\S]*?"""/, '').replace(/"""[\s\S]*$/, ''));
+  const k3 = key => d3.dispatchEvent(new w3.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  k3('ArrowDown');
+  check('tombol arah dari halaman memang tertelan (tidak ada sorotan)', d3.querySelector('.__ef'), null);
+  const f3 = () => (d3.querySelector('.__ef') || {}).id;
+  w3.__efMove('down'); check('perintah aplikasi tetap jalan: sorotan muncul', f3(), 'logo');
+  w3.__efMove('down'); check('bawah -> pemutar', f3(), 'player');
+  check('OK lewat aplikasi -> sentuh pemutar', (w3.__efActivate(), ev.pop()), 'tap');
+  w3.__efMove('down'); check('bawah -> episode terdekat dari tengah pemutar (Ep 2)', f3(), 'ep2');
+  w3.__efMove('left'); check('kiri -> episode 1', f3(), 'ep1');
+  check('kiri lagi di tepi -> aplikasi diberi tahu "edge" (buka sidebar)', w3.__efMove('left'), 'edge');
+  check('kanan -> kembali ke episode 2', (w3.__efMove('right'), f3()), 'ep2');
+  const inp = d3.createElement('input'); inp.setAttribute('data-r', '600,10,200,40'); d3.body.appendChild(inp);
+  inp.focus(); check('kolom teks aktif -> aplikasi diberi tahu sedang mengetik', ev.pop(), 'typing:true');
+  inp.blur(); check('kolom teks ditinggalkan -> selesai mengetik', ev.pop(), 'typing:false');
+}
 console.log(`\nHasil: ${pass} lulus, ${fail} gagal`);

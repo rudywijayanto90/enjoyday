@@ -26,3 +26,36 @@ class CursorView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, radius, stroke)
     }
 }
+
+
+/** Lingkaran singkat yang menunjukkan titik sentuhan (umpan balik saat menekan OK). */
+class TapFlashView(context: Context) : View(context) {
+    private var fx = 0f
+    private var fy = 0f
+    private var start = 0L
+    private val density = resources.displayMetrics.density
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 4f * density; color = 0xFFFFFFFF.toInt()
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x662563EB }
+
+    init { isClickable = false; isFocusable = false }
+
+    fun flash(x: Float, y: Float) {
+        fx = x; fy = y; start = android.os.SystemClock.uptimeMillis()
+        bringToFront()
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val t = android.os.SystemClock.uptimeMillis() - start
+        if (start == 0L || t > 450) return
+        val k = t / 450f
+        val r = (14f + 26f * k) * density
+        val a = ((1f - k) * 255).toInt()
+        fill.alpha = (a * 0.4f).toInt(); ring.alpha = a
+        canvas.drawCircle(fx, fy, r, fill)
+        canvas.drawCircle(fx, fy, r, ring)
+        postInvalidateOnAnimation()
+    }
+}

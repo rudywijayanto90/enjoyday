@@ -8,3 +8,4 @@ Pengujian Enjoyday (opsional, untuk programmer)
    npm install jsdom@24
    node focusnav-test.js
    node automenu-test.js
+   node videoctrl-test.js

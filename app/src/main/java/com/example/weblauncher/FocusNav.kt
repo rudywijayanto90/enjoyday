@@ -95,6 +95,10 @@ object FocusNav {
       else if (dir === 'left') { if (r.right > C.x || r.left >= R.left + 1) continue; main = Math.max(0, R.left - r.right); cross = gap(r.top, r.bottom, R.top, R.bottom); off = Math.abs(P.y - C.y); }
       else if (dir === 'down') { if (r.top < C.y || r.bottom <= R.bottom - 1) continue; main = Math.max(0, r.top - R.bottom); cross = gap(r.left, r.right, R.left, R.right); off = Math.abs(P.x - C.x); }
       else { if (r.bottom > C.y || r.top >= R.top + 1) continue; main = Math.max(0, R.top - r.bottom); cross = gap(r.left, r.right, R.left, R.right); off = Math.abs(P.x - C.x); }
+      // Hanya ke arah yang ditekan: sejajar, atau lebih condong ke arah itu daripada menyamping
+      var dx = Math.abs(P.x - C.x), dy = Math.abs(P.y - C.y);
+      if (dir === 'left' || dir === 'right') { if (cross > 0 && dy > dx) continue; }
+      else { if (cross > 0 && dx > dy) continue; }
       var score = main + cross * 3 + off * 0.1;
       if (score < bestScore) { bestScore = score; best = c.el; }
     }
@@ -119,12 +123,39 @@ object FocusNav {
 
   function move(dir) {
     var el = pick(dir);
-    if (el) { setCur(el); return; }
-    if (dir === 'left') { bridge('edge', 'left'); return; }
-    if (dir === 'down') { window.scrollBy({ top: window.innerHeight * 0.6, behavior: 'smooth' }); return; }
+    if (el) { setCur(el); return 'moved'; }
+    if (dir === 'left') return 'edge';
+    if (dir === 'down') { window.scrollBy({ top: window.innerHeight * 0.6, behavior: 'smooth' }); return 'scroll'; }
     if (dir === 'up') {
-      if (window.scrollY > 0) window.scrollBy({ top: -window.innerHeight * 0.6, behavior: 'smooth' });
-      else bridge('edge', 'up');
+      if (window.scrollY > 0) { window.scrollBy({ top: -window.innerHeight * 0.6, behavior: 'smooth' }); return 'scroll'; }
+      return 'top';
+    }
+    return 'none';
+  }
+
+  // Dipanggil langsung oleh aplikasi (tombol remote ditangkap aplikasi lebih dulu,
+  // jadi tetap berfungsi walau halaman/pemutar video "menelan" tombol arah).
+  window.__efMove = function (dir) { return move(dir); };
+  window.__efActivate = function () {
+    if (cur && document.contains(cur)) { activate(cur); return 'ok'; }
+    window.__efEnter();
+    return 'picked';
+  };
+
+  // Beri tahu aplikasi saat sedang mengetik di kolom teks (tombol kiri/kanan untuk kursor teks)
+  function isTyping(el) { return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable); }
+  document.addEventListener('focusin', function (e) { if (isTyping(e.target)) bridge('typing', true); }, true);
+  document.addEventListener('focusout', function (e) { if (isTyping(e.target)) bridge('typing', false); }, true);
+
+  // Lapisan tak terlihat (umumnya jebakan iklan) yang menutupi elemen disingkirkan
+  // supaya sentuhan tembus ke elemen yang disorot, misalnya pemutar video.
+  function clearCover(el, x, y) {
+    if (!document.elementFromPoint) return;
+    for (var i = 0; i < 6; i++) {
+      var top = document.elementFromPoint(x, y);
+      if (!top || top === el || el.contains(top) || top === document.documentElement || top === document.body) return;
+      if (top.contains(el)) return;                     // pembungkus elemen itu sendiri, bukan penutup
+      top.style.setProperty('pointer-events', 'none', 'important');
     }
   }
 
@@ -132,11 +163,25 @@ object FocusNav {
     var r = el.getBoundingClientRect();
     var x = Math.min(Math.max((r.left + r.right) / 2, 1), window.innerWidth - 1);
     var y = Math.min(Math.max((r.top + r.bottom) / 2, 1), window.innerHeight - 1);
+    clearCover(el, x, y);
+    // Posisi dihitung terhadap bagian halaman yang benar-benar tampil di layar
+    // (memperhitungkan zoom dan pergeseran), lalu diubah menjadi pecahan 0..1.
+    var vv = window.visualViewport;
+    var fx, fy;
+    if (vv && vv.width > 0 && vv.height > 0) {
+      fx = (x - vv.offsetLeft) / vv.width;
+      fy = (y - vv.offsetTop) / vv.height;
+    } else {
+      fx = x / window.innerWidth;
+      fy = y / window.innerHeight;
+    }
+    fx = Math.min(Math.max(fx, 0.001), 0.999);
+    fy = Math.min(Math.max(fy, 0.001), 0.999);
     // Sentuhan asli dari aplikasi agar berfungsi seperti jari/klik sungguhan
-    if (!bridge('tap', x / window.innerWidth, y / window.innerHeight)) el.click();
+    if (!bridge('tap', fx, fy)) el.click();
     if (el.tagName === 'IFRAME') {
       // Kembalikan kendali tombol ke halaman utama setelah menyentuh pemutar
-      setTimeout(function () { try { window.focus(); } catch (e) {} }, 500);
+      setTimeout(function () { try { window.focus(); } catch (e) {} }, 800);
     }
   }
 
@@ -158,7 +203,11 @@ object FocusNav {
       if (dir === 'left' || dir === 'right' || k === 'Enter') return;   // biarkan mengetik
       if (dir) ae.blur();
     }
-    if (dir) { e.preventDefault(); e.stopPropagation(); move(dir); return; }
+    if (dir) {
+      e.preventDefault(); e.stopPropagation();
+      if (move(dir) === 'edge') bridge('edge', 'left');
+      return;
+    }
     if (k === 'Enter' && cur && document.contains(cur)) { e.preventDefault(); e.stopPropagation(); }
   }, true);
 

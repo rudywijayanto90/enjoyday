@@ -81,6 +81,7 @@ class MainActivity : Activity() {
     private lateinit var sidebar: LinearLayout
     private lateinit var webView: WebView
     private lateinit var cursor: CursorView
+    private lateinit var tapFlash: TapFlashView
     private val menuButtons = mutableListOf<TextView>()
 
     private var showingError = false
@@ -115,6 +116,7 @@ class MainActivity : Activity() {
     private var lastBlockedToast = 0L
     private var cursorMode = USE_CURSOR
     private var swallowOkUp = false
+    private var webTyping = false   // true saat kolom teks di website sedang aktif
 
     private val dp get() = resources.displayMetrics.density
 
@@ -141,6 +143,8 @@ class MainActivity : Activity() {
         root.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(settingsPanel, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(cursor, FrameLayout.LayoutParams(MATCH, MATCH))
+        tapFlash = TapFlashView(this)
+        root.addView(tapFlash, FrameLayout.LayoutParams(MATCH, MATCH))
         cursor.visibility = if (cursorMode) View.VISIBLE else View.GONE
         setContentView(root)
 
@@ -265,6 +269,27 @@ class MainActivity : Activity() {
         } else false
     }
 
+    /** Pindahkan sorotan di halaman. Di tepi kiri (atau bila skrip belum siap) -> buka sidebar. */
+    private fun webMove(dir: String) {
+        if (!webView.hasFocus()) webView.requestFocus()
+        webView.evaluateJavascript("window.__efMove ? window.__efMove('$dir') : 'noscript'") { r ->
+            val res = r ?: "noscript"
+            when {
+                res.contains("edge") -> focusSidebar()
+                res.contains("noscript") || res == "null" -> {
+                    webView.evaluateJavascript(FocusNav.JS, null)      // suntik ulang lalu tetap bisa ke sidebar
+                    if (dir == "left") focusSidebar()
+                }
+            }
+        }
+    }
+
+    private fun webActivate() {
+        webView.evaluateJavascript("window.__efActivate ? window.__efActivate() : 'noscript'") { r ->
+            if (r == null || r.contains("noscript") || r == "null") webView.evaluateJavascript(FocusNav.JS, null)
+        }
+    }
+
     private fun focusSidebar() {
         if (cursorMode) return
         sidebar.visibility = View.VISIBLE
@@ -286,6 +311,8 @@ class MainActivity : Activity() {
         webView.dispatchTouchEvent(down)
         webView.dispatchTouchEvent(upEv)
         down.recycle(); upEv.recycle()
+        // Tampilkan titik yang disentuh (posisi webView dihitung dari tepi layar)
+        tapFlash.flash(webView.left + (webView.parent as View).left + x, webView.top + y)
     }
 
     private fun setCursorMode(on: Boolean) {
@@ -440,6 +467,8 @@ class MainActivity : Activity() {
             fun edge(dir: String) = runOnUiThread {
                 if (dir == "left") focusSidebar()
             }
+            @JavascriptInterface
+            fun typing(on: Boolean) = runOnUiThread { webTyping = on }
         }, "EnjoydayNav")
         webView.isFocusable = true
         webView.isFocusableInTouchMode = true
@@ -478,6 +507,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                webTyping = false
                 if (url != null && !url.startsWith("data:")) {
                     showingError = false
                     syncActiveWithUrl(url)
@@ -498,9 +528,15 @@ class MainActivity : Activity() {
                 fullscreenCallback = callback
                 view.setBackgroundColor(Color.BLACK)
                 root.addView(view, FrameLayout.LayoutParams(MATCH, MATCH))
-                // Layar penuh: kursor disembunyikan, remote dikendalikan pemutar video
-                cursor.visibility = View.GONE
+                view.isFocusable = true
+                view.isFocusableInTouchMode = true
+                view.requestFocus()
+                // Kursor (jika mode kursor aktif) dan tanda sentuhan tetap di atas video
+                if (cursorMode) cursor.bringToFront() else cursor.visibility = View.GONE
+                tapFlash.bringToFront()
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                Toast.makeText(this@MainActivity,
+                    "OK: putar/jeda · Kiri/Kanan: mundur/maju 10 dtk · BACK: keluar", Toast.LENGTH_SHORT).show()
             }
             override fun onHideCustomView() = exitFullscreen()
 
@@ -576,6 +612,57 @@ class MainActivity : Activity() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    /**
+     * Putar/jeda video di layar penuh.
+     * 1) Jika videonya ada di halaman utama: diputar/dijeda langsung lewat skrip (paling andal).
+     * 2) Jika di dalam pemutar tertanam (iframe): sentuh bagian tengah layar, tempat tombol play.
+     */
+    private fun videoPlayPause(fs: View) {
+        webView.evaluateJavascript(VIDEO_CTRL_JS.replace("ACTION", "toggle")) { res ->
+            if (res == null || res.contains("none")) tapCenter(fs)
+        }
+    }
+
+    private fun videoSeek(fs: View, seconds: Int, ev: KeyEvent) {
+        webView.evaluateJavascript(VIDEO_CTRL_JS.replace("ACTION", "seek:$seconds")) { res ->
+            // Tidak ada akses ke video: teruskan tombol ke pemutar (banyak pemutar memakai panah untuk maju/mundur)
+            if (res == null || res.contains("none")) {
+                fs.dispatchKeyEvent(KeyEvent(ev.action, ev.keyCode))
+                fs.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, ev.keyCode))
+            }
+        }
+    }
+
+    private fun tapCenter(target: View) {
+        val x = target.width / 2f
+        val y = target.height / 2f
+        val t = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
+        val upEv = MotionEvent.obtain(t, t + 50, MotionEvent.ACTION_UP, x, y, 0)
+        down.source = InputDevice.SOURCE_TOUCHSCREEN
+        upEv.source = InputDevice.SOURCE_TOUCHSCREEN
+        target.dispatchTouchEvent(down)
+        target.dispatchTouchEvent(upEv)
+        down.recycle(); upEv.recycle()
+        tapFlash.flash(x, y)
+    }
+
+    /** Skrip kendali video di halaman utama. ACTION = "toggle" atau "seek:<detik>". */
+    private val VIDEO_CTRL_JS = """
+        (function(){
+          var f = document.fullscreenElement || document.webkitFullscreenElement;
+          var v = f && (f.tagName === 'VIDEO' ? f : f.querySelector && f.querySelector('video'));
+          if (!v) { var all = document.querySelectorAll('video');
+            for (var i = 0; i < all.length; i++) { if (!all[i].paused || all[i].currentTime > 0) { v = all[i]; break; } }
+            if (!v && all.length === 1) v = all[0]; }
+          if (!v) return 'none';
+          var a = 'ACTION';
+          if (a === 'toggle') { if (v.paused) { var p = v.play(); if (p && p.catch) p.catch(function(){}); return 'play'; } v.pause(); return 'pause'; }
+          if (a.indexOf('seek:') === 0) { v.currentTime = Math.max(0, v.currentTime + parseFloat(a.slice(5))); return 'seek'; }
+          return 'none';
+        })();
+    """.trimIndent()
+
     /** Video mulai diputar: sembunyikan sidebar agar video memenuhi layar. */
     private fun enterVideoMode() {
         if (!AUTO_FULLSCREEN_VIDEO) return
@@ -620,7 +707,7 @@ class MainActivity : Activity() {
 
         // Tahan OK ±1 detik: ganti mode fokus <-> kursor
         val okKey = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
-        if (okKey && fullscreenView == null) {
+        if (okKey) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) {
                 if (event.repeatCount == 15) { swallowOkUp = true; setCursorMode(!cursorMode) }
                 return true
@@ -653,7 +740,49 @@ class MainActivity : Activity() {
             return true
         }
 
-        if (!cursorMode || fullscreenView != null) return super.dispatchKeyEvent(event)
+        // ----- Layar penuh (mode fokus): kendali video dengan remote -----
+        val fs = fullscreenView
+        if (fs != null && !cursorMode) {
+            when (code) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    if (up) videoPlayPause(fs)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) videoSeek(fs, -10, event)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) videoSeek(fs, 10, event)
+                    return true
+                }
+            }
+            return super.dispatchKeyEvent(event)
+        }
+
+        // ----- Mode fokus: tombol arah & OK ditangani aplikasi, lalu diteruskan ke skrip halaman -----
+        if (!cursorMode) {
+            val inSidebar = sidebar.visibility == View.VISIBLE && sidebar.hasFocus()
+            if (!inSidebar && !webTyping) {
+                val dir = when (code) {
+                    KeyEvent.KEYCODE_DPAD_UP -> "up"
+                    KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+                    KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+                    else -> null
+                }
+                if (dir != null) {
+                    if (event.action == KeyEvent.ACTION_DOWN) webMove(dir)
+                    return true
+                }
+                if (isOk) {
+                    if (up) webActivate()
+                    return true
+                }
+            }
+            return super.dispatchKeyEvent(event)
+        }
 
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
