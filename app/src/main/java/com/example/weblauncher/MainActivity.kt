@@ -30,25 +30,28 @@ data class MenuItem(val title: String, val url: String)
 class MainActivity : Activity() {
 
     companion object {
-        // ===== ATUR MENU DI SINI =====
-        // Item pertama otomatis dibuka saat aplikasi dijalankan.
-        // URL boleh dari website mana saja, menu tetap tampil sama.
-        val MENU = listOf(
-            MenuItem("Beranda", "https://www.example.com"),
-            MenuItem("Produk", "https://www.example.com/produk"),
-            MenuItem("Berita", "https://www.example.com/berita"),
-            MenuItem("Tentang", "https://www.example.com/tentang"),
-            MenuItem("Kontak", "https://www.example.com/kontak"),
-            // MenuItem("YouTube", "https://www.youtube.com/@channelkamu"),
+        // ===== ALAMAT WEBSITE =====
+        // Alamat bawaan. Bisa diganti langsung dari TV lewat menu Pengaturan.
+        // Kosongkan ("") agar layar Pengaturan muncul saat aplikasi pertama kali dibuka.
+        const val DEFAULT_URL = ""
+
+        // ===== menu =====
+        // Menu tetap: hanya Beranda. Menu lain DIAMBIL OTOMATIS dari navigasi website
+        // setiap kali Beranda dimuat, lalu disimpan (tetap stabil saat pindah halaman).
+        // Path ("/film") digabung dengan alamat dari Pengaturan; URL penuh dibiarkan.
+        val FIXED_MENU = listOf(
+            MenuItem("Beranda", "/"),
         )
+        const val AUTO_MENU = true
 
         const val APP_TITLE = "Enjoyday"   // judul di atas menu
         const val SIDEBAR_WIDTH_DP = 220
         const val ACCENT = 0xFF3B82F6.toInt()  // warna item aktif
 
-        // true  = remote menggerakkan kursor seperti mouse
-        // false = navigasi D-pad biasa
-        const val USE_CURSOR = true
+        // false = navigasi FOKUS (disarankan): tombol arah melompat ke link/gambar/tombol terdekat
+        // true  = mulai dengan mode kursor seperti mouse
+        // Di TV, TAHAN tombol OK ±1 detik untuk berpindah antara mode fokus dan mode kursor.
+        const val USE_CURSOR = false
 
         // ===== VIDEO =====
         // true = begitu video mulai diputar, otomatis layar penuh (sidebar & kursor disembunyikan)
@@ -60,14 +63,14 @@ class MainActivity : Activity() {
 
         // false = pindah halaman ke URL / domain baru DILOLOSKAN (misal website pindah domain).
         //         Yang diblokir hanya domain iklan yang terdaftar.
-        // true  = hanya boleh pindah ke domain yang ada di MENU (paling ketat)
+        // true  = hanya boleh pindah ke domain yang ada di menu (paling ketat)
         const val BLOCK_EXTERNAL_LINKS = false
 
         // Tab baru (target="_blank" / window.open) ke domain LAIN hampir selalu iklan,
         // jadi tetap diblokir. Tab baru ke domain yang sama dibuka di layar yang sama.
         const val BLOCK_NEW_TAB_TO_OTHER_DOMAIN = true
 
-        // Domain tambahan yang boleh dibuka walau tidak ada di MENU
+        // Domain tambahan yang boleh dibuka walau tidak ada di menu
         // (misal halaman login atau pembayaran). Subdomain otomatis ikut.
         val EXTRA_ALLOWED_DOMAINS = listOf<String>(
             // "accounts.google.com",
@@ -81,23 +84,37 @@ class MainActivity : Activity() {
     private val menuButtons = mutableListOf<TextView>()
 
     private var showingError = false
-    private var failedUrl: String = MENU.first().url
+    private var failedUrl: String = ""
     private var activeIndex = 0
+
+    private var menu: List<MenuItem> = FIXED_MENU
+    private lateinit var menuList: LinearLayout
+
+    private lateinit var store: SettingsStore
+    private lateinit var settingsPanel: SettingsPanel
+    private lateinit var settingsButton: TextView
+    private var baseUrl: String? = null
+    private val settingsOpen get() = settingsPanel.visibility == View.VISIBLE
+
+    private fun urlFor(item: MenuItem) = NavigationPolicy.joinUrl(baseUrl ?: "", item.url)
 
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
 
-    private val policy: NavigationPolicy by lazy {
+    private var policy: NavigationPolicy = buildPolicy()
+
+    private fun buildPolicy() =
         NavigationPolicy(
             adHosts = { AdBlocker.currentHosts() },
-            allowedDomains = MENU.mapNotNull { NavigationPolicy.hostOf(it.url) } + EXTRA_ALLOWED_DOMAINS,
+            allowedDomains = menu.mapNotNull { NavigationPolicy.hostOf(urlFor(it)) } + EXTRA_ALLOWED_DOMAINS,
             blockAds = BLOCK_ADS,
             blockExternalLinks = BLOCK_EXTERNAL_LINKS,
             blockNewTabToOtherDomain = BLOCK_NEW_TAB_TO_OTHER_DOMAIN,
             blockPopups = BLOCK_POPUPS,
         )
-    }
     private var lastBlockedToast = 0L
+    private var cursorMode = USE_CURSOR
+    private var swallowOkUp = false
 
     private val dp get() = resources.displayMetrics.density
 
@@ -105,6 +122,10 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (BLOCK_ADS) AdBlocker.init(this)
+        store = SettingsStore(this)
+        baseUrl = store.url ?: DEFAULT_URL.ifBlank { null }?.let { NavigationPolicy.normalizeUrl(it) }
+        menu = FIXED_MENU + (baseUrl?.let { if (AUTO_MENU) store.autoMenu(it) else null } ?: emptyList())
+        policy = buildPolicy()
 
         root = FrameLayout(this)
         val content = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -115,18 +136,76 @@ class MainActivity : Activity() {
         content.addView(webView, LinearLayout.LayoutParams(0, MATCH, 1f))
 
         cursor = CursorView(this)
+        settingsPanel = SettingsPanel(this, store, NavigationPolicy.normalizeUrl(DEFAULT_URL) ?: "") { url -> applyNewUrl(url) }
+        settingsPanel.visibility = View.GONE
         root.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(settingsPanel, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(cursor, FrameLayout.LayoutParams(MATCH, MATCH))
-        cursor.visibility = if (USE_CURSOR) View.VISIBLE else View.GONE
+        cursor.visibility = if (cursorMode) View.VISIBLE else View.GONE
         setContentView(root)
 
         setupWebView()
 
-        if (savedInstanceState != null) webView.restoreState(savedInstanceState)
-        else openMenu(0)
+        webView.requestFocus()
+        if (!cursorMode && !store.tipShown) {
+            store.tipShown = true
+            Toast.makeText(this, "Tips: tombol arah untuk memilih, OK untuk membuka. Tahan OK untuk mode kursor.", Toast.LENGTH_LONG).show()
+        }
+
+        when {
+            baseUrl == null -> openSettings()                 // pertama kali: minta alamat website
+            savedInstanceState != null -> webView.restoreState(savedInstanceState)
+            else -> openMenu(0)
+        }
     }
 
-    // ---------- SIDEBAR MENU ----------
+    // ---------- PENGATURAN ----------
+
+    private fun requestOpenSettings() {
+        val pin = store.pin
+        if (pin == null) { openSettings(); return }
+        val field = android.widget.EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            hint = "PIN"
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Masukkan PIN pengaturan")
+            .setView(field)
+            .setPositiveButton("Buka") { _, _ ->
+                if (field.text.toString() == pin) openSettings()
+                else Toast.makeText(this, "PIN salah", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun openSettings() {
+        cursor.visibility = View.GONE          // di Pengaturan pakai tombol arah + OK
+        settingsPanel.bringToFront()
+        settingsPanel.open(baseUrl)
+    }
+
+    private fun closeSettings() {
+        settingsPanel.visibility = View.GONE
+        if (cursorMode) { cursor.visibility = View.VISIBLE; cursor.bringToFront() }
+        webView.requestFocus()
+    }
+
+    private fun applyNewUrl(url: String) {
+        val changed = url != baseUrl
+        store.url = url
+        baseUrl = url
+        menu = FIXED_MENU + (if (AUTO_MENU) store.autoMenu(url) else emptyList())
+        activeIndex = 0
+        renderMenuButtons()
+        policy = buildPolicy()
+        closeSettings()
+        Toast.makeText(this, "Alamat disimpan: $url", Toast.LENGTH_SHORT).show()
+        if (changed) webView.clearHistory()
+        openMenu(0)
+    }
+
+    // ---------- SIDEBAR menu ----------
 
     private fun buildSidebar(): LinearLayout {
         val bar = LinearLayout(this).apply {
@@ -150,34 +229,130 @@ class MainActivity : Activity() {
         }
         bar.addView(title)
 
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        MENU.forEachIndexed { i, item ->
-            val btn = TextView(this).apply {
-                text = item.title
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding((16 * dp).toInt(), 0, (12 * dp).toInt(), 0)
-                isFocusable = true
-                isClickable = true
-                background = itemBackground()
-                setOnClickListener { openMenu(i) }
-            }
-            val lp = LinearLayout.LayoutParams(MATCH, (52 * dp).toInt())
-            lp.bottomMargin = (6 * dp).toInt()
-            list.addView(btn, lp)
-            menuButtons.add(btn)
+        menuList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        renderMenuButtons()
+        bar.addView(ScrollView(this).apply { addView(menuList) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        settingsButton = TextView(this).apply {
+            text = "⚙  Pengaturan"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            isFocusable = true
+            isClickable = true
+            background = itemBackground()
+            setOnClickListener { requestOpenSettings() }
+            setOnKeyListener(sidebarKeys)
         }
-        bar.addView(ScrollView(this).apply { addView(list) }, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        bar.addView(settingsButton, LinearLayout.LayoutParams(MATCH, (52 * dp).toInt()))
 
         val hint = TextView(this).apply {
-            text = "MENU: sembunyikan / tampilkan"
+            text = "menu: sembunyikan / tampilkan"
             setTextColor(0xFF94A3B8.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding((12 * dp).toInt(), (12 * dp).toInt(), 0, 0)
         }
         bar.addView(hint)
         return bar
+    }
+
+    /** Di sidebar: tombol KANAN kembali ke isi website. */
+    private val sidebarKeys = View.OnKeyListener { _, code, ev ->
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !cursorMode) {
+            if (ev.action == KeyEvent.ACTION_UP) focusWeb()
+            true
+        } else false
+    }
+
+    private fun focusSidebar() {
+        if (cursorMode) return
+        sidebar.visibility = View.VISIBLE
+        (menuButtons.getOrNull(activeIndex) ?: menuButtons.firstOrNull())?.requestFocus()
+    }
+
+    private fun focusWeb() {
+        webView.requestFocus()
+        webView.evaluateJavascript("window.__efEnter && window.__efEnter();", null)
+    }
+
+    /** Sentuhan asli pada posisi tertentu di website (dipakai navigasi fokus). */
+    private fun tapWebView(x: Float, y: Float) {
+        val t = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, x, y, 0)
+        val upEv = MotionEvent.obtain(t, t + 50, MotionEvent.ACTION_UP, x, y, 0)
+        down.source = InputDevice.SOURCE_TOUCHSCREEN
+        upEv.source = InputDevice.SOURCE_TOUCHSCREEN
+        webView.dispatchTouchEvent(down)
+        webView.dispatchTouchEvent(upEv)
+        down.recycle(); upEv.recycle()
+    }
+
+    private fun setCursorMode(on: Boolean) {
+        cursorMode = on
+        cursor.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) cursor.bringToFront() else focusWeb()
+        Toast.makeText(this, if (on) "Mode kursor aktif (tahan OK untuk kembali)" else "Mode fokus aktif", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Halaman utama website (alamat dasar, atau ke mana ia dialihkan). */
+    private fun isHomePage(url: String): Boolean {
+        val base = baseUrl ?: return false
+        val path = try { java.net.URI(url).path ?: "" } catch (_: Exception) { return false }
+        val basePath = try { java.net.URI(base).path ?: "" } catch (_: Exception) { "" }
+        val sameSite = NavigationPolicy.rootDomain(NavigationPolicy.hostOf(url)) ==
+                NavigationPolicy.rootDomain(NavigationPolicy.hostOf(base))
+        // Ikut website yang pindah domain: halaman "/" di domain mana pun saat sedang di Beranda
+        val atHome = path.trimEnd('/') == basePath.trimEnd('/')
+        return atHome && (sameSite || activeIndex == 0)
+    }
+
+    /** Membuat ulang tombol menu di sidebar sesuai daftar menu saat ini. */
+    private fun renderMenuButtons() {
+        menuList.removeAllViews()
+        menuButtons.clear()
+        menu.forEachIndexed { i, item ->
+            val btn = TextView(this).apply {
+                text = item.title
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((16 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+                isSingleLine = true
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                isFocusable = true
+                isClickable = true
+                background = itemBackground()
+                setOnClickListener { openMenu(i) }
+                setOnKeyListener(sidebarKeys)
+            }
+            val lp = LinearLayout.LayoutParams(MATCH, (52 * dp).toInt())
+            lp.bottomMargin = (6 * dp).toInt()
+            menuList.addView(btn, lp)
+            menuButtons.add(btn)
+        }
+        updateActive(activeIndex.coerceAtMost(menu.size - 1))
+    }
+
+    /** Hasil baca menu dari website: simpan & tampilkan jika berubah. */
+    private fun onAutoMenu(json: String) {
+        val base = baseUrl ?: return
+        val items = try {
+            val arr = org.json.JSONArray(json)
+            (0 until minOf(arr.length(), AutoMenu.MAX_ITEMS)).map {
+                arr.getJSONObject(it).let { o -> MenuItem(o.getString("title"), o.getString("url")) }
+            }
+        } catch (_: Exception) { return }
+        if (items.isEmpty()) return                       // website tidak punya menu terbaca: biarkan yang lama
+        val newMenu = FIXED_MENU + items
+        if (newMenu == menu) return
+        store.saveAutoMenu(base, items)
+        val focusWasInSidebar = menuButtons.any { it.hasFocus() }
+        menu = newMenu
+        policy = buildPolicy()
+        renderMenuButtons()
+        webView.url?.let { syncActiveWithUrl(it) }
+        if (focusWasInSidebar) menuButtons.getOrNull(activeIndex)?.requestFocus()
     }
 
     private fun itemBackground(): StateListDrawable {
@@ -199,7 +374,8 @@ class MainActivity : Activity() {
         activeIndex = i
         updateActive(i)
         showingError = false
-        webView.loadUrl(MENU[i].url)
+        if (baseUrl == null) { openSettings(); return }
+        webView.loadUrl(urlFor(menu[i]))
     }
 
     private fun updateActive(index: Int) {
@@ -209,19 +385,19 @@ class MainActivity : Activity() {
     /** Tandai menu yang paling cocok dengan URL yang sedang dibuka. */
     private fun syncActiveWithUrl(url: String) {
         val clean = url.removeSuffix("/")
-        val match = MENU.withIndex()
-            .filter { clean.startsWith(it.value.url.removeSuffix("/")) }
-            .maxByOrNull { it.value.url.length }
+        val match = menu.withIndex()
+            .filter { clean.startsWith(urlFor(it.value).removeSuffix("/")) }
+            .maxByOrNull { urlFor(it.value).length }
         if (match != null) { activeIndex = match.index; updateActive(match.index) }
     }
 
     private fun toggleSidebar() {
         if (sidebar.visibility == View.VISIBLE) {
             sidebar.visibility = View.GONE
-            webView.requestFocus()
+            focusWeb()
         } else {
             sidebar.visibility = View.VISIBLE
-            if (!USE_CURSOR) menuButtons.getOrNull(activeIndex)?.requestFocus()
+            if (!cursorMode) menuButtons.getOrNull(activeIndex)?.requestFocus()
         }
     }
 
@@ -250,7 +426,23 @@ class MainActivity : Activity() {
         webView.addJavascriptInterface(object {
             @JavascriptInterface
             fun onVideoPlay() = runOnUiThread { enterVideoMode() }
+            @JavascriptInterface
+            fun onMenu(json: String) = runOnUiThread { onAutoMenu(json) }
         }, "EnjoydayApp")
+
+        // Jembatan navigasi fokus: sentuhan asli & pindah ke sidebar
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun tap(fx: Double, fy: Double) = runOnUiThread {
+                tapWebView((fx * webView.width).toFloat(), (fy * webView.height).toFloat())
+            }
+            @JavascriptInterface
+            fun edge(dir: String) = runOnUiThread {
+                if (dir == "left") focusSidebar()
+            }
+        }, "EnjoydayNav")
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -269,7 +461,14 @@ class MainActivity : Activity() {
                 return null
             }
 
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                if (url != null && !url.startsWith("data:")) view.evaluateJavascript(FocusNav.JS, null)
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
+                if (url != null && !url.startsWith("data:")) view.evaluateJavascript(FocusNav.JS, null)
+                // Di halaman Beranda: baca menu navigasi website untuk sidebar
+                if (AUTO_MENU && url != null && isHomePage(url)) view.evaluateJavascript(AutoMenu.JS, null)
                 if (BLOCK_ADS && url != null && !url.startsWith("data:")) {
                     view.evaluateJavascript(AdBlocker.HIDE_ADS_JS, null)
                 }
@@ -373,7 +572,7 @@ class MainActivity : Activity() {
         fullscreenCallback?.onCustomViewHidden()
         fullscreenView = null
         fullscreenCallback = null
-        if (USE_CURSOR) cursor.visibility = View.VISIBLE
+        if (cursorMode) cursor.visibility = View.VISIBLE
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -406,7 +605,28 @@ class MainActivity : Activity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+
+        // Layar Pengaturan terbuka: navigasi biasa dengan tombol arah, BACK untuk menutup
+        if (settingsOpen) {
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (event.action == KeyEvent.ACTION_UP) {
+                    if (baseUrl == null) finish() else closeSettings()
+                }
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
         val up = event.action == KeyEvent.ACTION_UP
+
+        // Tahan OK ±1 detik: ganti mode fokus <-> kursor
+        val okKey = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+        if (okKey && fullscreenView == null) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0) {
+                if (event.repeatCount == 15) { swallowOkUp = true; setCursorMode(!cursorMode) }
+                return true
+            }
+            if (up && swallowOkUp) { swallowOkUp = false; return true }
+        }
 
         if (code == KeyEvent.KEYCODE_BACK) {
             if (up) when {
@@ -428,12 +648,12 @@ class MainActivity : Activity() {
                 code == KeyEvent.KEYCODE_NUMPAD_ENTER
 
         // Layar error: OK = coba lagi (kecuali sedang memilih menu di mode D-pad)
-        if (showingError && isOk && (USE_CURSOR || webView.hasFocus())) {
-            if (up) { showingError = false; webView.loadUrl(failedUrl) }
+        if (showingError && isOk && (cursorMode || webView.hasFocus())) {
+            if (up) { showingError = false; webView.loadUrl(failedUrl.ifEmpty { urlFor(menu[0]) }) }
             return true
         }
 
-        if (!USE_CURSOR || fullscreenView != null) return super.dispatchKeyEvent(event)
+        if (!cursorMode || fullscreenView != null) return super.dispatchKeyEvent(event)
 
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
@@ -482,7 +702,7 @@ class MainActivity : Activity() {
     private fun updateHover() {
         val r = Rect(); val loc = IntArray(2); val rootLoc = IntArray(2)
         root.getLocationOnScreen(rootLoc)
-        menuButtons.forEach { b ->
+        (menuButtons + settingsButton).forEach { b ->
             b.getLocationOnScreen(loc)
             r.set(loc[0] - rootLoc[0], loc[1] - rootLoc[1],
                 loc[0] - rootLoc[0] + b.width, loc[1] - rootLoc[1] + b.height)

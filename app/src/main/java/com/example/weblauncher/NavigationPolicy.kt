@@ -78,6 +78,29 @@ class NavigationPolicy(
             return parts.takeLast(take).joinToString(".")
         }
 
+        /**
+         * Merapikan alamat yang diketik user:
+         * "Example.com" -> "https://example.com", "http://x.com/" -> "http://x.com".
+         * Mengembalikan null jika tidak terlihat seperti alamat website.
+         */
+        fun normalizeUrl(input: String): String? {
+            var s = input.trim().removeSuffix("/")
+            if (s.isEmpty() || s.contains(' ')) return null
+            val scheme = schemeOf(s)
+            if (scheme == null || !s.contains("://")) s = "https://$s"
+            else if (scheme != "http" && scheme != "https") return null
+            val host = hostOf(s) ?: return null
+            if (!host.contains('.') || host.startsWith('.') || host.endsWith('.')) return null
+            return s.removeSuffix("/")
+        }
+
+        /** Menggabungkan alamat dasar dengan path menu. Path yang sudah berupa URL penuh dibiarkan. */
+        fun joinUrl(base: String, path: String): String {
+            if (schemeOf(path) != null && path.contains("://")) return path
+            if (path.isEmpty() || path == "/") return base
+            return base.removeSuffix("/") + "/" + path.removePrefix("/")
+        }
+
         /** Membaca daftar host: "domain" atau "0.0.0.0 domain", komentar dengan #. */
         fun parseHostList(lines: Sequence<String>): Set<String> {
             val set = HashSet<String>(100_000)

@@ -51,6 +51,22 @@ fun main() {
     check("rootDomain www.situsku.com", NavigationPolicy.rootDomain("www.situsku.com"), "situsku.com")
     check("rootDomain a.b.situsku.co.id", NavigationPolicy.rootDomain("a.b.situsku.co.id"), "situsku.co.id")
 
+
+    println("\n6. Pengaturan URL (merapikan alamat yang diketik)")
+    check("namawebsite.com", NavigationPolicy.normalizeUrl("namawebsite.com"), "https://namawebsite.com")
+    check("  NamaWebsite.com/  (spasi & garis miring)", NavigationPolicy.normalizeUrl("  NamaWebsite.com/  ")?.lowercase(), "https://namawebsite.com")
+    check("www.namawebsite.com", NavigationPolicy.normalizeUrl("www.namawebsite.com"), "https://www.namawebsite.com")
+    check("http://namawebsite.com (http dipertahankan)", NavigationPolicy.normalizeUrl("http://namawebsite.com"), "http://namawebsite.com")
+    check("https://namawebsite.com/film", NavigationPolicy.normalizeUrl("https://namawebsite.com/film"), "https://namawebsite.com/film")
+    check("namawebsite.co.id", NavigationPolicy.normalizeUrl("namawebsite.co.id"), "https://namawebsite.co.id")
+    check("ditolak: kosong", NavigationPolicy.normalizeUrl(""), null)
+    check("ditolak: tanpa titik (namawebsite)", NavigationPolicy.normalizeUrl("namawebsite"), null)
+    check("ditolak: ada spasi", NavigationPolicy.normalizeUrl("nama website.com"), null)
+    check("ditolak: ftp://", NavigationPolicy.normalizeUrl("ftp://namawebsite.com"), null)
+    check("menu '/' -> alamat dasar", NavigationPolicy.joinUrl("https://namawebsite.com", "/"), "https://namawebsite.com")
+    check("menu '/film' -> digabung", NavigationPolicy.joinUrl("https://namawebsite.com", "/film"), "https://namawebsite.com/film")
+    check("menu 'serial' tanpa garis miring", NavigationPolicy.joinUrl("https://namawebsite.com/", "serial"), "https://namawebsite.com/serial")
+    check("menu URL penuh tidak diubah", NavigationPolicy.joinUrl("https://namawebsite.com", "https://youtube.com/x"), "https://youtube.com/x")
     println("\nHasil: $pass lulus, $fail gagal")
     if (fail > 0) System.exit(1)
 }
